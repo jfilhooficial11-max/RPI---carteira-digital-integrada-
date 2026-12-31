@@ -8,7 +8,8 @@ import java.time.format.ResolverStyle
 /** Resultado da leitura: campos vazios quando não há certeza. */
 data class Leitura(
     val tipo: String?, val cat: Int, val validade: String, val numero: String,
-    val emissao: String, val campos: Map<String, String>
+    val emissao: String, val campos: Map<String, String>,
+    val info: Map<String, String> = emptyMap()
 )
 
 object Classificador {
@@ -76,6 +77,6 @@ object Classificador {
         if (tipo == "RG" && numero.isNotEmpty()) campos["RG"] = numero
         if (tipo == "Cartão do SUS" && numero.isNotEmpty()) campos["Cartão do SUS"] = numero
 
-        return Leitura(tipo, regra?.second ?: 3, validade, numero, emissao, campos)
+        return Leitura(tipo, regra?.second ?: 3, validade, numero, emissao, campos, Extrator.ler(texto, tipo))
     }
 }

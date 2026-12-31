@@ -39,7 +39,8 @@ fun lerData(s: String): LocalDate? = runCatching { LocalDate.parse(s, BR) }.getO
 
 data class Documento(
     val id: String, val nome: String, val cat: Int, val validade: String, val numero: String,
-    val emissao: String, val pdf: Boolean, val bytes: Long, val favorito: Boolean
+    val emissao: String, val pdf: Boolean, val bytes: Long, val favorito: Boolean,
+    val info: Map<String, String> = emptyMap()
 ) {
     fun dias(): Long? = lerData(validade)?.let { ChronoUnit.DAYS.between(LocalDate.now(), it) }
     fun situacao(): String {
@@ -105,7 +106,8 @@ class Loja(private val ctx: Context) {
                     Documento(
                         d.getString("id"), d.getString("nome"), d.getInt("cat"), d.getString("validade"),
                         d.getString("numero"), d.getString("emissao"), d.getBoolean("pdf"),
-                        d.getLong("bytes"), d.getBoolean("favorito")
+                        d.getLong("bytes"), d.getBoolean("favorito"),
+                        d.optJSONObject("info")?.let { o -> o.keys().asSequence().associateWith { k -> o.getString(k) } } ?: emptyMap()
                     )
                 },
                 j.getInt("minutos"), (0 until t.length()).map { t.getString(it) }
@@ -126,7 +128,7 @@ class Loja(private val ctx: Context) {
             .put("docs", JSONArray(d.docs.map {
                 JSONObject().put("id", it.id).put("nome", it.nome).put("cat", it.cat)
                     .put("validade", it.validade).put("numero", it.numero).put("emissao", it.emissao)
-                    .put("pdf", it.pdf).put("bytes", it.bytes).put("favorito", it.favorito)
+                    .put("pdf", it.pdf).put("bytes", it.bytes).put("favorito", it.favorito).put("info", JSONObject(it.info))
             }))
         val saida = arquivo.startWrite()
         try {
@@ -159,19 +161,25 @@ class Loja(private val ctx: Context) {
     fun gravar(id: String, b: ByteArray) = caminho(id).writeBytes(Cofre.cifrar(b))
     fun temFoto() = caminho("foto").exists()
 
-    fun importar(b: ByteArray, nome: String, cat: Int, validade: String, numero: String, emissao: String, pdf: Boolean) {
+    fun importar(b: ByteArray, nome: String, cat: Int, validade: String, numero: String, emissao: String, pdf: Boolean, info: Map<String, String>) {
         val id = UUID.randomUUID().toString()
         gravar(id, b)
-        val d = Documento(id, nome, cat, validade, numero, emissao, pdf, b.size.toLong(), false)
+        val d = Documento(id, nome, cat, validade, numero, emissao, pdf, b.size.toLong(), false, info)
         salvar(dados.copy(docs = dados.docs + d), "Importado: $nome")
     }
 
     /** Salva um documento lido pela IA e preenche só os campos ainda vazios em Meus dados. */
     fun organizar(b: ByteArray, nomeArquivo: String, pdf: Boolean, l: Leitura) {
-        importar(b, l.tipo ?: nomeArquivo, l.cat, l.validade, l.numero, l.emissao, pdf)
+        importar(b, l.tipo ?: nomeArquivo, l.cat, l.validade, l.numero, l.emissao, pdf, l.info)
         val novos = l.campos.filter { dados.campos[it.key].isNullOrBlank() }
         if (novos.isNotEmpty()) salvar(dados.copy(campos = dados.campos + novos), "Preenchido: " + novos.keys.joinToString())
     }
+
+    /** Lê de novo um documento já guardado, sem apagar o que foi preenchido antes. */
+    fun atualizarLeitura(d: Documento, l: Leitura) = corrigir(
+        d.copy(validade = d.validade.ifEmpty { l.validade }, numero = d.numero.ifEmpty { l.numero },
+            emissao = d.emissao.ifEmpty { l.emissao }, info = d.info + l.info)
+    )
 
     fun corrigir(d: Documento) =
         salvar(dados.copy(docs = dados.docs.map { if (it.id == d.id) d else it }), "Corrigido: ${d.nome}")

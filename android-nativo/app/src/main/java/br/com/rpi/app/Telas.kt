@@ -50,13 +50,13 @@ internal fun reduzir(b: ByteArray, max: Int): Bitmap? {
     return if (giro == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(giro) }, true)
 }
 
-internal fun paginas(ctx: MainActivity, b: ByteArray): List<Bitmap> {
+internal fun paginas(ctx: MainActivity, b: ByteArray, max: Int = 10): List<Bitmap> {
     val tmp = File.createTempFile("ver", ".pdf", ctx.cacheDir)
     try {
         tmp.writeBytes(b)
         ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             PdfRenderer(fd).use { r ->
-                return (0 until minOf(r.pageCount, 10)).map { i ->
+                return (0 until minOf(r.pageCount, max)).map { i ->
                     r.openPage(i).use { p ->
                         val bmp = Bitmap.createBitmap(1000, maxOf(1, 1000 * p.height / p.width), Bitmap.Config.ARGB_8888)
                         bmp.eraseColor(android.graphics.Color.WHITE)
@@ -148,6 +148,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
     var filtro by remember { mutableStateOf("Todos") }
     var busca by remember { mutableStateOf("") }
     var versaoFoto by remember { mutableIntStateOf(0) }
+    var recorte by remember { mutableStateOf<Bitmap?>(null) }
     val dados = loja.dados
     val docs = dados.docs
     val foto = remember(versaoFoto) {
@@ -156,14 +157,20 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
     val trocarFoto = {
         ctx.escolher(arrayOf("image/jpeg", "image/png")) { uris ->
             val b = lerArquivo(ctx, uris.first())
-            if (b == null || reduzir(b, 800) == null) aviso(ctx, "Não foi possível usar essa imagem (máximo de 20 MB).")
-            else { loja.gravar("foto", b); versaoFoto++ }
+            val bmp = b?.let { reduzir(it, 2000) }
+            if (bmp == null) aviso(ctx, "Não foi possível usar essa imagem (máximo de 20 MB).")
+            else recorte = bmp
         }
     }
     val abrir = { d: Documento -> aberto = d.id }
     val ir = { t: String -> aberto = null; tela = t }
     BackHandler(aberto != null || tela != "Início") { if (aberto != null) aberto = null else tela = "Início" }
     val rolagem = remember(tela, aberto) { ScrollState(0) }
+
+    recorte?.let { bmp ->
+        Recorte(bmp, { recorte = null }) { loja.gravar("foto", it); versaoFoto++; recorte = null }
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rolagem).padding(horizontal = 18.dp, vertical = 14.dp).padding(bottom = 90.dp),
@@ -277,7 +284,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
                         }
                     }, abrir)
                 }
-                "Documentos" -> Documentos(loja, ctx, abrir)
+                "Documentos" -> AbaDocumentos(loja, ctx, abrir)
                 "Perfil" -> Perfil(loja, ctx, foto, trocarFoto, sair)
             }
             Rodape()
@@ -300,24 +307,6 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
 }
 
 @Composable
-private fun Documentos(loja: Loja, ctx: MainActivity, abrir: (Documento) -> Unit) {
-    val docs = loja.dados.docs
-    Titulo("Documentos")
-    Numeros("${docs.count { !it.pdf }}" to "imagens", "${docs.count { it.pdf }}" to "PDFs",
-        String.format(Locale("pt", "BR"), "%.1f", docs.sumOf { it.bytes } / 1048576.0) to "MB")
-    Sub("Importar PDF, JPG ou PNG")
-    Cartao {
-        T("Escolha um ou vários arquivos. A IA do aparelho dá o nome, a categoria, as datas e o número.", 12, cor = Texto2)
-        Spacer(Modifier.height(8.dp))
-        Botao("Importar e organizar", Modifier.fillMaxWidth(), principal = true) { ctx.importarSozinho(loja) }
-    }
-    Sub("Seus documentos")
-    Lista(docs, abrir)
-    Sub("Enviar")
-    Cartao { T("Seleção de vários, Enviar PDF e Enviar imagem chegam na próxima etapa.", 12, cor = Texto2) }
-}
-
-@Composable
 private fun Detalhe(loja: Loja, ctx: MainActivity, d: Documento, voltar: () -> Unit) {
     val imagens = remember(d.id) {
         runCatching {
@@ -334,10 +323,12 @@ private fun Detalhe(loja: Loja, ctx: MainActivity, d: Documento, voltar: () -> U
         }
     }
     Cartao {
-        T("Categoria: ${CATEGORIAS[d.cat]}\nValidade: ${d.validade.ifEmpty { "Sem validade" }}\nNúmero: ${d.numero.ifEmpty { "não informado" }}\nEmissão: ${d.emissao.ifEmpty { "não informada" }}")
+        Dado("Categoria", CATEGORIAS[d.cat])
+        dadosDe(d).forEach { Dado(it.first, it.second) }
         T("Não verificado", 12, 800, Texto2, Modifier.padding(vertical = 6.dp))
         Selo(d)
     }
+    Botao("Ler de novo com a IA", Modifier.fillMaxWidth()) { ctx.lerDeNovo(loja, d) }
     Correcao(loja, ctx, d)
     Botao(if (d.favorito) "Desfavoritar" else "Favoritar", Modifier.fillMaxWidth(), principal = true) { loja.favoritar(d.id) }
     Botao("Compartilhar (próxima etapa)", Modifier.fillMaxWidth()) { aviso(ctx, "Disponível na próxima etapa.") }
@@ -407,5 +398,5 @@ private fun Perfil(loja: Loja, ctx: MainActivity, foto: ImageBitmap?, trocarFoto
     Sub("Segurança")
     Cartao { T("Arquivos e dados criptografados neste aparelho. Senha guardada só como hash com sal. Capturas de tela bloqueadas. Ainda sem biometria e sem backup.", 12, cor = Texto2) }
     Sub("Sobre")
-    Cartao { T("RPI, Registro Pessoal Individual. App privado, não é órgão público. Versão 0.2 de teste.", 12, cor = Texto2) }
+    Cartao { T("RPI, Registro Pessoal Individual. App privado, não é órgão público. Versão 0.3 de teste.", 12, cor = Texto2) }
 }

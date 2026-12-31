@@ -25,3 +25,18 @@ class ClassificadorTest {
         assertEquals(null, r.tipo); assertEquals(3, r.cat)
     }
 }
+
+class ExtratorTest {
+    @Test fun dadosDeIdentidade() {
+        val i = Extrator.ler("CARTEIRA DE IDENTIDADE\nNOME\nMaria da Silva\nDATA DE NASCIMENTO\n02/03/1990\nCPF 111.222.333-44", "RG")
+        assertEquals("Maria da Silva", i["Nome no documento"])
+        assertEquals("02/03/1990", i["Nascimento"])
+        assertEquals("111.222.333-44", i["CPF"])
+    }
+    @Test fun contaComValor() {
+        val i = Extrator.ler("Energia\nCEP: 01000-000\nTOTAL A PAGAR R$ 123,45\nVENCIMENTO 10/01/2027", "Comprovante de residência")
+        assertEquals("R$ 123,45", i["Valor"])
+        assertEquals("01000-000", i["CEP"])
+        assertEquals("10/01/2027", i["Vencimento da conta"])
+    }
+}

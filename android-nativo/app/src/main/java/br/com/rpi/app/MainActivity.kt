@@ -81,6 +81,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    fun lerDeNovo(loja: Loja, d: Documento) {
+        if (organizando.isNotEmpty()) return
+        organizando = "A IA está lendo ${d.nome}…"
+        lifecycleScope.launch {
+            try {
+                val l = withContext(Dispatchers.IO) { analisar(this@MainActivity, loja.conteudo(d.id), d.pdf) }
+                loja.dados.docs.find { it.id == d.id }?.let { loja.atualizarLeitura(it, l) }
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Não foi possível ler este arquivo.", Toast.LENGTH_LONG).show()
+            } finally {
+                organizando = ""
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
