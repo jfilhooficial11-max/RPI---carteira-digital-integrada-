@@ -3,6 +3,8 @@ package br.com.rpi.app
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -31,15 +33,24 @@ private const val LIMITE = 20 * 1024 * 1024
 
 private fun iniciais(n: String) = n.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
 
-private fun reduzir(b: ByteArray, max: Int): Bitmap? {
+internal fun reduzir(b: ByteArray, max: Int): Bitmap? {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(b, 0, b.size, o)
     var s = 1
     while (maxOf(o.outWidth, o.outHeight) / s > max) s *= 2
-    return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s })
+    val bmp = BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
+    val giro = runCatching {
+        when (ExifInterface(b.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+    }.getOrDefault(0f)
+    return if (giro == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(giro) }, true)
 }
 
-private fun paginas(ctx: MainActivity, b: ByteArray): List<Bitmap> {
+internal fun paginas(ctx: MainActivity, b: ByteArray): List<Bitmap> {
     val tmp = File.createTempFile("ver", ".pdf", ctx.cacheDir)
     try {
         tmp.writeBytes(b)
@@ -62,7 +73,7 @@ private fun paginas(ctx: MainActivity, b: ByteArray): List<Bitmap> {
 
 private fun aviso(ctx: MainActivity, s: String) = Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
 
-private fun lerArquivo(ctx: MainActivity, uri: Uri): ByteArray? = runCatching {
+internal fun lerArquivo(ctx: MainActivity, uri: Uri): ByteArray? = runCatching {
     ctx.contentResolver.openInputStream(uri)!!.use { e ->
         val s = ByteArrayOutputStream()
         val buf = ByteArray(65536)
@@ -76,13 +87,11 @@ private fun lerArquivo(ctx: MainActivity, uri: Uri): ByteArray? = runCatching {
     }
 }.getOrNull()
 
-private fun nomeDe(ctx: MainActivity, uri: Uri): String = runCatching {
+internal fun nomeDe(ctx: MainActivity, uri: Uri): String = runCatching {
     ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
     }
 }.getOrNull() ?: "Documento"
-
-private data class Escolhido(val bytes: ByteArray, val nome: String, val pdf: Boolean)
 
 @Composable
 private fun Selo(d: Documento) {
@@ -138,7 +147,6 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
     var porNome by remember { mutableStateOf(true) }
     var filtro by remember { mutableStateOf("Todos") }
     var busca by remember { mutableStateOf("") }
-    var sugestao by remember { mutableStateOf("") }
     var versaoFoto by remember { mutableIntStateOf(0) }
     val dados = loja.dados
     val docs = dados.docs
@@ -146,8 +154,8 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
         if (loja.temFoto()) runCatching { reduzir(loja.conteudo("foto"), 800)?.asImageBitmap() }.getOrNull() else null
     }
     val trocarFoto = {
-        ctx.escolher(arrayOf("image/jpeg", "image/png")) { uri ->
-            val b = lerArquivo(ctx, uri)
+        ctx.escolher(arrayOf("image/jpeg", "image/png")) { uris ->
+            val b = lerArquivo(ctx, uris.first())
             if (b == null || reduzir(b, 800) == null) aviso(ctx, "Não foi possível usar essa imagem (máximo de 20 MB).")
             else { loja.gravar("foto", b); versaoFoto++ }
         }
@@ -161,6 +169,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
         Column(Modifier.fillMaxSize().verticalScroll(rolagem).padding(horizontal = 18.dp, vertical = 14.dp).padding(bottom = 90.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Topo()
+            if (ctx.organizando.isNotEmpty()) Cartao { T(ctx.organizando, 13, 800) }
             val d = docs.find { it.id == aberto }
             if (d != null) Detalhe(loja, ctx, d) { aberto = null }
             else when (tela) {
@@ -174,7 +183,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Importar" to "Documentos", "Carteira" to "Carteira", "Buscar" to "Buscar", "Enviar" to "Documentos").forEach { (n, destino) ->
-                            Botao(n, Modifier.weight(1f), icone = n) { ir(destino) }
+                            Botao(n, Modifier.weight(1f), icone = n) { if (n == "Importar") ctx.importarSozinho(loja) else ir(destino) }
                         }
                     }
                     Sub("Resumo")
@@ -246,7 +255,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
                     }
                     Sub("Espaços para preencher")
                     SUGESTOES.filter { s -> docs.none { it.nome.equals(s.first, true) } }.forEach { s ->
-                        Cartao(tracejado = true, aoTocar = { sugestao = s.first; ir("Documentos") }) {
+                        Cartao(tracejado = true, aoTocar = { ctx.importarSozinho(loja) }) {
                             Row { T(s.first, m = Modifier.weight(1f)); T("Adicionar", 12, cor = Texto2) }
                         }
                     }
@@ -268,7 +277,7 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
                         }
                     }, abrir)
                 }
-                "Documentos" -> Documentos(loja, ctx, sugestao, { sugestao = "" }, abrir)
+                "Documentos" -> Documentos(loja, ctx, abrir)
                 "Perfil" -> Perfil(loja, ctx, foto, trocarFoto, sair)
             }
             Rodape()
@@ -291,49 +300,16 @@ fun App(loja: Loja, ctx: MainActivity, sair: () -> Unit) {
 }
 
 @Composable
-private fun Documentos(loja: Loja, ctx: MainActivity, sugestao: String, usada: () -> Unit, abrir: (Documento) -> Unit) {
+private fun Documentos(loja: Loja, ctx: MainActivity, abrir: (Documento) -> Unit) {
     val docs = loja.dados.docs
-    var escolhido by remember { mutableStateOf<Escolhido?>(null) }
-    var nome by remember { mutableStateOf(sugestao) }
-    var cat by remember { mutableIntStateOf(SUGESTOES.find { it.first == sugestao }?.second ?: 0) }
-    var validade by remember { mutableStateOf("") }
-    var numero by remember { mutableStateOf("") }
-    var emissao by remember { mutableStateOf("") }
     Titulo("Documentos")
     Numeros("${docs.count { !it.pdf }}" to "imagens", "${docs.count { it.pdf }}" to "PDFs",
         String.format(Locale("pt", "BR"), "%.1f", docs.sumOf { it.bytes } / 1048576.0) to "MB")
     Sub("Importar PDF, JPG ou PNG")
     Cartao {
-        Botao(escolhido?.nome ?: "Escolher arquivo", Modifier.fillMaxWidth()) {
-            ctx.escolher(arrayOf("application/pdf", "image/jpeg", "image/png")) { uri ->
-                val b = lerArquivo(ctx, uri)
-                if (b == null) aviso(ctx, "Não foi possível ler o arquivo (máximo de 20 MB).")
-                else {
-                    val n = nomeDe(ctx, uri)
-                    escolhido = Escolhido(b, n, String(b.copyOf(minOf(4, b.size))) == "%PDF")
-                    if (nome.isBlank()) nome = n.substringBeforeLast('.')
-                }
-            }
-        }
-        Campo(nome, "Nome do documento") { nome = it }
-        T("Sugestões", 11, 600, Texto2)
-        Filtros(SUGESTOES.map { it.first }, nome) { s -> nome = s; cat = SUGESTOES.first { it.first == s }.second }
-        T("Categoria", 11, 600, Texto2)
-        Filtros(CATEGORIAS, CATEGORIAS[cat]) { cat = CATEGORIAS.indexOf(it) }
-        Campo(validade, "Validade, opcional (DD/MM/AAAA)") { validade = it }
-        Campo(numero, "Número, opcional") { numero = it }
-        Campo(emissao, "Emissão, opcional (DD/MM/AAAA)") { emissao = it }
-        Botao("Importar", Modifier.fillMaxWidth(), principal = true) {
-            val e = escolhido
-            if (e == null || nome.isBlank()) aviso(ctx, "Escolha o arquivo e informe o nome.")
-            else if (listOf(validade, emissao).any { it.isNotBlank() && lerData(it) == null }) aviso(ctx, "Data inválida. Use DD/MM/AAAA.")
-            else if (!e.pdf && reduzir(e.bytes, 100) == null) aviso(ctx, "Arquivo não é PDF nem imagem válida.")
-            else {
-                loja.importar(e.bytes, nome.trim(), cat, validade, numero.trim(), emissao, e.pdf)
-                escolhido = null; nome = ""; validade = ""; numero = ""; emissao = ""; usada()
-                aviso(ctx, "Documento guardado.")
-            }
-        }
+        T("Escolha um ou vários arquivos. A IA do aparelho dá o nome, a categoria, as datas e o número.", 12, cor = Texto2)
+        Spacer(Modifier.height(8.dp))
+        Botao("Importar e organizar", Modifier.fillMaxWidth(), principal = true) { ctx.importarSozinho(loja) }
     }
     Sub("Seus documentos")
     Lista(docs, abrir)
@@ -362,12 +338,39 @@ private fun Detalhe(loja: Loja, ctx: MainActivity, d: Documento, voltar: () -> U
         T("Não verificado", 12, 800, Texto2, Modifier.padding(vertical = 6.dp))
         Selo(d)
     }
+    Correcao(loja, ctx, d)
     Botao(if (d.favorito) "Desfavoritar" else "Favoritar", Modifier.fillMaxWidth(), principal = true) { loja.favoritar(d.id) }
     Botao("Compartilhar (próxima etapa)", Modifier.fillMaxWidth()) { aviso(ctx, "Disponível na próxima etapa.") }
     Botao("Excluir", Modifier.fillMaxWidth()) {
         AlertDialog.Builder(ctx).setTitle("Excluir este documento?").setMessage("Não há como desfazer.")
             .setPositiveButton("Excluir") { _, _ -> voltar(); loja.excluir(d.id) }
             .setNegativeButton("Cancelar", null).show()
+    }
+}
+
+@Composable
+private fun Correcao(loja: Loja, ctx: MainActivity, d: Documento) {
+    var aberta by remember(d.id) { mutableStateOf(false) }
+    Botao(if (aberta) "Fechar correção" else "Corrigir dados", Modifier.fillMaxWidth()) { aberta = !aberta }
+    if (!aberta) return
+    var nome by remember(d.id) { mutableStateOf(d.nome) }
+    var cat by remember(d.id) { mutableIntStateOf(d.cat) }
+    var validade by remember(d.id) { mutableStateOf(d.validade) }
+    var numero by remember(d.id) { mutableStateOf(d.numero) }
+    var emissao by remember(d.id) { mutableStateOf(d.emissao) }
+    Cartao {
+        Campo(nome, "Nome do documento") { nome = it }
+        Filtros(CATEGORIAS, CATEGORIAS[cat]) { cat = CATEGORIAS.indexOf(it) }
+        Campo(validade, "Validade (DD/MM/AAAA)") { validade = it }
+        Campo(numero, "Número") { numero = it }
+        Campo(emissao, "Emissão (DD/MM/AAAA)") { emissao = it }
+        Botao("Salvar correção", Modifier.fillMaxWidth(), principal = true) {
+            if (nome.isBlank() || listOf(validade, emissao).any { it.isNotBlank() && lerData(it) == null }) aviso(ctx, "Confira o nome e as datas.")
+            else {
+                loja.corrigir(d.copy(nome = nome.trim(), cat = cat, validade = validade, numero = numero.trim(), emissao = emissao))
+                aberta = false
+            }
+        }
     }
 }
 
@@ -404,5 +407,5 @@ private fun Perfil(loja: Loja, ctx: MainActivity, foto: ImageBitmap?, trocarFoto
     Sub("Segurança")
     Cartao { T("Arquivos e dados criptografados neste aparelho. Senha guardada só como hash com sal. Capturas de tela bloqueadas. Ainda sem biometria e sem backup.", 12, cor = Texto2) }
     Sub("Sobre")
-    Cartao { T("RPI, Registro Pessoal Individual. App privado, não é órgão público. Versão 0.1 de teste.", 12, cor = Texto2) }
+    Cartao { T("RPI, Registro Pessoal Individual. App privado, não é órgão público. Versão 0.2 de teste.", 12, cor = Texto2) }
 }

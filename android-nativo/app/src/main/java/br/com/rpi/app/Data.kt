@@ -166,6 +166,16 @@ class Loja(private val ctx: Context) {
         salvar(dados.copy(docs = dados.docs + d), "Importado: $nome")
     }
 
+    /** Salva um documento lido pela IA e preenche só os campos ainda vazios em Meus dados. */
+    fun organizar(b: ByteArray, nomeArquivo: String, pdf: Boolean, l: Leitura) {
+        importar(b, l.tipo ?: nomeArquivo, l.cat, l.validade, l.numero, l.emissao, pdf)
+        val novos = l.campos.filter { dados.campos[it.key].isNullOrBlank() }
+        if (novos.isNotEmpty()) salvar(dados.copy(campos = dados.campos + novos), "Preenchido: " + novos.keys.joinToString())
+    }
+
+    fun corrigir(d: Documento) =
+        salvar(dados.copy(docs = dados.docs.map { if (it.id == d.id) d else it }), "Corrigido: ${d.nome}")
+
     fun excluir(id: String) {
         salvar(dados.copy(docs = dados.docs.filter { it.id != id }), "Documento excluído")
         caminho(id).delete()

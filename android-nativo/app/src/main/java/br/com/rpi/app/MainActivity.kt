@@ -6,6 +6,11 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -25,20 +30,55 @@ class MainActivity : ComponentActivity() {
     private var logado by mutableStateOf(false)
     private var ultimoToque = 0L
     private var escolhendo = false
-    private var aoEscolher: ((Uri) -> Unit)? = null
+    private var aoEscolher: ((List<Uri>) -> Unit)? = null
+    var organizando by mutableStateOf("")
+        private set
 
     private val seletor = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         escolhendo = false
-        val uri = r.data?.data
-        if (logado && uri != null) aoEscolher?.invoke(uri)
+        val varios = r.data?.clipData
+        val uris = if (varios != null) (0 until varios.itemCount).map { varios.getItemAt(it).uri } else listOfNotNull(r.data?.data)
+        if (logado && uris.isNotEmpty()) aoEscolher?.invoke(uris)
         aoEscolher = null
     }
 
-    fun escolher(tipos: Array<String>, depois: (Uri) -> Unit) {
+    fun escolher(tipos: Array<String>, varios: Boolean = false, depois: (List<Uri>) -> Unit) {
         aoEscolher = depois
         escolhendo = true
         seletor.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, tipos))
+            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, tipos).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, varios))
+    }
+
+    /** Importa um ou vários arquivos; a IA dá nome, categoria, datas e número. */
+    fun importarSozinho(loja: Loja) = escolher(arrayOf("application/pdf", "image/jpeg", "image/png"), varios = true) { uris ->
+        if (organizando.isNotEmpty()) return@escolher
+        organizando = "Preparando…"
+        lifecycleScope.launch {
+            val resumo = mutableListOf<String>()
+            try {
+                uris.forEachIndexed { i, uri ->
+                    organizando = "A IA está organizando ${i + 1} de ${uris.size}…"
+                    val item = withContext(Dispatchers.IO) {
+                        val b = lerArquivo(this@MainActivity, uri) ?: return@withContext null
+                        val pdf = String(b.copyOf(minOf(4, b.size))) == "%PDF"
+                        if (!pdf && reduzir(b, 100) == null) return@withContext null
+                        val nome = nomeDe(this@MainActivity, uri).substringBeforeLast('.')
+                        Triple(b, nome, pdf) to analisar(this@MainActivity, b, pdf)
+                    }
+                    if (item == null) resumo += "Um arquivo não pôde ser lido (máximo de 20 MB)."
+                    else {
+                        val (arq, l) = item
+                        loja.organizar(arq.first, arq.second, arq.third, l)
+                        resumo += if (l.tipo == null) "${arq.second}: não reconheci, guardei em Outros." else "${l.tipo}: guardado em ${CATEGORIAS[l.cat]}."
+                    }
+                }
+            } catch (e: Exception) {
+                resumo += "Não foi possível guardar um arquivo."
+            } finally {
+                organizando = ""
+            }
+            Toast.makeText(this@MainActivity, resumo.joinToString("\n") + "\nConfira os dados.", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
