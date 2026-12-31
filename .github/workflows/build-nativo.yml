@@ -1,0 +1,35 @@
+name: APK nativo RPI
+on:
+  push:
+    branches: [app-nativo]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+        with: { packages: 'platform-tools platforms;android-35 build-tools;35.0.0' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.10.2' }
+      - name: Fonte Manrope
+        run: |
+          mkdir -p android-nativo/app/src/main/res/font
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/Manrope%5Bwght%5D.ttf" -o android-nativo/app/src/main/res/font/manrope.ttf
+      - name: Compilar
+        working-directory: android-nativo
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log || {
+            grep -E "^e: |error:|What went wrong" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
+          cp app/build/outputs/apk/debug/app-debug.apk RPI.apk
+      - name: Publicar para download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "teste-${{ github.run_number }}" android-nativo/RPI.apk --target "$GITHUB_SHA" --prerelease --title "RPI teste ${{ github.run_number }}" --notes "Versão de teste. Não use como única cópia dos documentos."
